@@ -1,0 +1,115 @@
+---
+description: yt-summarize 스크립트·레포트 파이프라인. CLI 엔진 + Cursor Composer로 output 작성 시 동일 형식·내용 규칙.
+globs:
+  - yt_summarize/**/*.py
+  - main.py
+  - script/**/*.md
+  - output/**/*.md
+alwaysApply: true
+---
+
+# yt-summarize (Cursor)
+
+## 한 줄
+
+YouTube 스크립트 → `script/*.md` 저장 → **레포트**는 (1) `reporting.py`의 `local` / `openai` / `anthropic` / `hybrid` 엔진 또는 (2) **Cursor Composer·에이전트**가 동일 규칙으로 `output/* - report.md` 생성.
+
+## 주요 파일
+
+| 역할 | 경로 |
+|------|------|
+| CLI | `main.py` |
+| 스크립트 추출·본문 파싱 | `yt_summarize/transcript.py` |
+| 프롬프트·엔진·`ReportGenerator` | `yt_summarize/reporting.py` |
+| 하이브리드(로컬 JSON + API) | `yt_summarize/hybrid.py` |
+| 청크/파일명 유틸 | `yt_summarize/utils.py` |
+
+## 엔진 구분 (`reporting.py` vs Composer)
+
+| 방식 | 구현 | 인증·호출 | 비고 |
+|------|------|-----------|------|
+| `local` | `LocalTransformersReportEngine` | 로컬 HF `generate` | `--model`, `--local-*` 옵션 |
+| `openai` | `OpenAICompatibleReportEngine` | `OPENAI_API_KEY` / `LLM_API_KEY`, `client.responses.create` | `--openai-model`, `--base-url` |
+| `anthropic` | `AnthropicReportEngine` | `ANTHROPIC_API_KEY`, `messages.create` | `--anthropic-model` |
+| `hybrid` | `HybridReportEngine` | 로컬: `LocalTransformersReportEngine`(MPS 등) + API: OpenAI 호환 | `LOCAL_JSON_EXTRACT_SYSTEM`으로 청크 JSON → ledger 병합 → `FINAL_REPORT_PROMPT`로 API 리라이트, 선택적 누락 검수. 중간 `work/* - ledger.json` |
+| **Composer / 에이전트** | 코드에 클래스 없음 | Cursor 채팅·Composer (별도 API 키 없음) | 아래 **「Composer 출력 규칙」** 준수 — 최종물은 CLI와 **같은 markdown 골격** |
+
+CLI의 `ReportConfig.engine`에는 `composer` 값이 없다. 에이전트로 쓸 때는 **아래 규칙 = `REPORT_SYSTEM_PROMPT` + `FINAL_REPORT_PROMPT`를 수동 이행**으로 보면 된다.
+
+## 파이프라인 (코드 엔진 — 순서 고정)
+
+**`local` / `openai` / `anthropic`**
+
+1. `extract_transcript_body(markdown)` — 메타 제외 **본문만**.
+2. `split_lines_into_chunks(..., max_chars=config.max_chunk_chars)` — 구간 분할.
+3. 각 구간 `analyze_chunk` → `## Chunk N` 메모.
+4. 메모 전부 `\n\n` 결합 후 `synthesize_report(title, notes)` — **최종 1회**.
+
+**`hybrid`**
+
+1. `extract_transcript_body` → `split_lines_into_chunks(..., overlap_chars=…)` (겹침 비율 `overlap_ratio`).
+2. 청크마다 로컬 `generate_with_system_user(LOCAL_JSON_EXTRACT_SYSTEM, …)` → JSON 파싱.
+3. `merge_ledger` → API로 최종 Markdown (`FINAL_REPORT_PROMPT` 골격), 선택적으로 누락 검수 패스.
+
+- 빈 본문: `ValueError("스크립트 본문이 비어 있습니다.")` 유지.
+
+## Composer 출력 규칙 (스크립트 → `output` 레포트)
+
+에이전트가 `script/…md`를 읽거나 사용자가 본문을 주고 레포트만 작성할 때 **반드시** 아래를 따른다.
+
+### 역할·내용 (`REPORT_SYSTEM_PROMPT`와 동일)
+
+- 페르소나: **한국어 전문 리서치 에디터**.
+- 출력: **markdown만**. 코드펜스로 전체를 감싸지 말고 본문만 (파일로 저장할 수 있게).
+- 원문에 없는 사실·숫자·인과를 **지어내지 말 것**. 과장 금지.
+- 부동산·경제 맥락에서 **「집을 사다」= 주택 매입**; 詐欺(사기)로 해석하지 말 것.
+- 빠짐없이 포괄; 목록만 나열하지 말고 **설명형 문장** 위주.
+
+### 입력 범위
+
+- `## 스크립트 본문 전체` 아래 텍스트를 근거로 한다. 제목·URL만 보고 쓰지 말 것.
+
+### 최종 파일 형식 (`FINAL_REPORT_PROMPT`와 동일 헤딩·순서)
+
+아래 **헤딩 문구·레벨을 그대로** 쓴다 (영문 섹션명 유지).
+
+1. `# {영상 제목}` — 스크립트 첫머리 `# NNN. "…"` 또는 파일명에서 제목 정리.
+2. `## 3 Line Key Points` — `-` 로 **정확히 3줄**, 각 불릿 **한 문장**.
+3. `## 전체 개요` — 1~3문단.
+4. `## 주제별 정리` — `### 1. [주제명]` … 반복. 각 주제마다 아래 네 블록 순서 고정:
+   - `**무엇인지**` + 설명
+   - `**왜 중요한지**` + 설명
+   - `**어떻게 / 특징**` + 설명
+   - `**예시 / 케이스**` — 없으면 `해당 없음`
+5. `## 빠짐없이 담은 세부 메모` — 사실·숫자·비교·경고 등 bullet.
+6. `## 한 줄 결론` — 한 문장.
+
+추가 섹션·프롤로그/에필로그·`---` 구분선 남발 금지. 주제 순서는 **원문 흐름** 우선.
+
+### (선택) 구간만 먼저 쓸 때 (`CHUNK_ANALYSIS_PROMPT`)
+
+긴 영상을 나눠 쓸 경우 구간마다 아래 세 헤딩만 사용:
+
+- `### 구간 핵심 내용`
+- `### 구간 세부 포인트`
+- `### 구간 예시/케이스` — 없으면 `- 없음`
+
+### 저장 파일명 (관례)
+
+- `output/{NNN} - {제목} - report.md` — `NNN`·제목은 소스 `script` 파일과 맞출 것. `slugged_markdown_name` 로직은 `yt_summarize/utils.py` 참고.
+
+## 프롬프트 상수 (코드 수정 시)
+
+- `REPORT_SYSTEM_PROMPT` / `CHUNK_ANALYSIS_PROMPT` / `FINAL_REPORT_PROMPT` / `LOCAL_JSON_EXTRACT_SYSTEM` 내용이 바뀌면 **이 mdc의 Composer 섹션도 함께 맞출 것.**
+
+## 출력 파일명·제목 (코드)
+
+- 제목: 본문 `^#\s+\d{3}\.\s+(.+)$` 캡처 또는 stem 정리.
+- 저장: `slugged_markdown_name(number, title, suffix="report")`.
+
+## 수정 시 체크리스트
+
+- [ ] `local`/`openai`/`anthropic`의 `analyze_chunk` / `CHUNK_ANALYSIS_PROMPT` 형식 일관성. `hybrid`는 JSON 추출·ledger·API 단계와 일관성.
+- [ ] `FINAL_REPORT_PROMPT` 또는 **Composer 출력 규칙** — 골격·섹션명 동기화.
+- [ ] 요약만 예쁘게 하고 세부 삭제하지 않기.
+- [ ] API 키·개인정보 예시에 넣지 않기.
