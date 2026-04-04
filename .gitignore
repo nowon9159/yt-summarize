@@ -15,6 +15,15 @@ env/
 .env.*
 !.env.example
 
+# Netscape / browser / yt-dlp cookie exports (session tokens; never commit)
+*cookies.txt
+
+# Cursor: local debug NDJSON (per-session)
+.cursor/debug*.log
+
+# Local URL / request dumps (user artifacts)
+url.object
+
 # Distribution / packaging
 build/
 dist/

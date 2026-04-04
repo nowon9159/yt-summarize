@@ -6,6 +6,13 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from .env import (
+    DEFAULT_PYTORCH_ENABLE_MPS_FALLBACK,
+    ENV_ANTHROPIC_API_KEY,
+    ENV_LLM_API_KEY,
+    ENV_OPENAI_API_KEY,
+    ENV_PYTORCH_ENABLE_MPS_FALLBACK,
+)
 from .transcript import extract_transcript_body
 from .utils import detect_number_prefix, sanitize_filename, slugged_markdown_name, split_lines_into_chunks
 
@@ -117,7 +124,7 @@ FINAL_REPORT_PROMPT = """다음은 유튜브 전체 스크립트를 여러 구�
 @dataclass
 class ReportConfig:
     engine: str = "local"
-    model: str = "Qwen/Qwen2.5-1.5B-Instruct"
+    model: str = "Qwen/Qwen2.5-7B-Instruct"
     openai_model: str = "gpt-4.1-mini"
     anthropic_model: str = "claude-3-7-sonnet-latest"
     base_url: str | None = None
@@ -160,9 +167,9 @@ class BaseReportEngine:
 class OpenAICompatibleReportEngine(BaseReportEngine):
     def __init__(self, config: ReportConfig) -> None:
         super().__init__(config)
-        api_key = config.api_key or os.getenv("OPENAI_API_KEY") or os.getenv("LLM_API_KEY")
+        api_key = config.api_key or os.getenv(ENV_OPENAI_API_KEY) or os.getenv(ENV_LLM_API_KEY)
         if not api_key:
-            raise ValueError("OPENAI_API_KEY 또는 --api-key 가 필요합니다.")
+            raise ValueError(f"{ENV_OPENAI_API_KEY} 또는 {ENV_LLM_API_KEY} 또는 --api-key 가 필요합니다.")
         kwargs = {"api_key": api_key}
         if config.base_url:
             kwargs["base_url"] = config.base_url
@@ -198,9 +205,9 @@ class OpenAICompatibleReportEngine(BaseReportEngine):
 class AnthropicReportEngine(BaseReportEngine):
     def __init__(self, config: ReportConfig) -> None:
         super().__init__(config)
-        api_key = config.api_key or os.getenv("ANTHROPIC_API_KEY")
+        api_key = config.api_key or os.getenv(ENV_ANTHROPIC_API_KEY)
         if not api_key:
-            raise ValueError("ANTHROPIC_API_KEY 또는 --api-key 가 필요합니다.")
+            raise ValueError(f"{ENV_ANTHROPIC_API_KEY} 또는 --api-key 가 필요합니다.")
         from anthropic import Anthropic
 
         self.client = Anthropic(api_key=api_key)
@@ -241,7 +248,7 @@ class LocalTransformersReportEngine(BaseReportEngine):
     def __init__(self, config: ReportConfig) -> None:
         super().__init__(config)
 
-        os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+        os.environ.setdefault(ENV_PYTORCH_ENABLE_MPS_FALLBACK, DEFAULT_PYTORCH_ENABLE_MPS_FALLBACK)
 
         import torch
         from transformers import AutoModelForCausalLM, AutoTokenizer

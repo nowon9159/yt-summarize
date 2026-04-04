@@ -23,13 +23,19 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+import time
 from pathlib import Path
 
 from dotenv import load_dotenv
 from rich.console import Console
 from rich.table import Table
 
+from yt_summarize.env import (
+    DEFAULT_YOUTUBE_SCRIPT_DELAY_SEC,
+    ENV_YOUTUBE_SCRIPT_DELAY_SEC,
+)
 from yt_summarize.reporting import ReportConfig, ReportGenerator
 from yt_summarize.transcript import TranscriptExtractor, iter_script_files, save_script_markdown
 from yt_summarize.utils import ensure_dir, next_sequence_number
@@ -64,7 +70,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--model",
-        default="Qwen/Qwen2.5-1.5B-Instruct",
+        default="Qwen/Qwen2.5-7B-Instruct",
         help="local 엔진용 transformers 모델명",
     )
     parser.add_argument(
@@ -152,16 +158,34 @@ def handle_script_mode(urls: list[str]) -> int:
     extractor = TranscriptExtractor()
     next_no = next_sequence_number(SCRIPT_DIR)
     saved_paths: list[Path] = []
+    skipped = 0
+    delay_raw = os.environ.get(
+        ENV_YOUTUBE_SCRIPT_DELAY_SEC,
+        str(DEFAULT_YOUTUBE_SCRIPT_DELAY_SEC),
+    ) or str(DEFAULT_YOUTUBE_SCRIPT_DELAY_SEC)
+    delay_sec = float(delay_raw)
 
-    for url in urls:
+    for i, url in enumerate(urls):
         console.print(f"[cyan]추출 중:[/cyan] {url}")
-        result = extractor.extract(url)
-        output_path = save_script_markdown(result, next_no, SCRIPT_DIR)
-        saved_paths.append(output_path)
-        console.print(f"[green]저장 완료:[/green] {output_path.name}")
-        next_no += 1
+        try:
+            result = extractor.extract(url)
+        except Exception as exc:  # noqa: BLE001 — 멤버 전용·비공개·자막 없음 등
+            console.print(f"[yellow]건너뜀:[/yellow] {exc}")
+            skipped += 1
+        else:
+            output_path = save_script_markdown(result, next_no, SCRIPT_DIR)
+            saved_paths.append(output_path)
+            console.print(f"[green]저장 완료:[/green] {output_path.name}")
+            next_no += 1
+        if delay_sec > 0 and i + 1 < len(urls):
+            time.sleep(delay_sec)
 
     print_summary_table(saved_paths, title="script 결과")
+    if skipped:
+        console.print(f"[yellow]건너뜀 {skipped}건[/yellow]")
+    if not saved_paths:
+        console.print("[red]저장된 스크립트가 없습니다.[/red]")
+        return 1
     return 0
 
 
